@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { triage } from './triage-issue.mjs';
 
 const validTheme = {
-  id: 'sunset',
+  id: 'aurora',
   name: 'Sunset',
   bg: '#f7f4ea',
   ink: '#1d1c19',
@@ -89,8 +92,8 @@ test('aceita um tema válido', () => {
   const v = triage(themeBody(validTheme));
   assert.equal(v.ok, true);
   assert.equal(v.kind, 'theme');
-  assert.equal(v.id, 'sunset');
-  assert.equal(v.file, 'themes/sunset.json');
+  assert.equal(v.id, 'aurora');
+  assert.equal(v.file, 'themes/aurora.json');
 });
 
 test('recusa um tema com id embutido', () => {
@@ -106,7 +109,7 @@ test('recusa tema com paleta de uma cor', () => {
 });
 
 test('recusa corpo sem JSON', () => {
-  const v = triage('### Theme id\n\nsunset\n');
+  const v = triage('### Theme id\n\naurora\n');
   assert.equal(v.ok, false);
   assert.equal(v.kind, 'unknown');
 });
@@ -139,4 +142,21 @@ test('recusa template com referência de aresta quebrada', () => {
   const v = triage(templateBody({ diagram: bad }));
   assert.equal(v.ok, false);
   assert.match(v.errors.join('\n'), /existing node/);
+});
+
+test('detecta slug já publicado mesmo com arquivos soltos na pasta', () => {
+  const root = mkdtempSync(join(tmpdir(), 'amdi-triage-'));
+  try {
+    const file = join(root, 'templates', 'lego', 'demo.json');
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ slug: 'demo' }));
+    // `.DS_Store` não pode interromper a varredura das pastas de tema.
+    writeFileSync(join(root, 'templates', '.DS_Store'), 'junk');
+
+    const v = triage(templateBody({ slug: 'demo' }), root);
+    assert.equal(v.ok, false);
+    assert.match(v.errors.join('\n'), /already used by another template/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

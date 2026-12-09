@@ -1,0 +1,41 @@
+name: Curation queue
+
+# Coloca PRs de conteúdo na fila de revisão: label `curation` + pedido de
+# revisão ao mantenedor. O merge continua manual e exige o check `validate`.
+#
+# `pull_request_target` é necessário para rotular PRs vindos de forks (o token
+# do `pull_request` é somente leitura nesses casos). É seguro aqui porque o job
+# NÃO faz checkout nem executa nada do PR: só chama `gh` com o número do PR.
+
+on:
+  pull_request_target:
+    types: [opened, reopened, ready_for_review]
+    paths:
+      - 'templates/**'
+      - 'themes/**'
+      - 'manifest.json'
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: curation-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  queue:
+    name: Add to the review queue
+    if: github.repository == 'rodrigovirgilio/animated-motion-diagram-gallery'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Label and request review
+        run: |
+          gh label create curation \
+            --color FBCA04 \
+            --description "Content PR awaiting maintainer review" || true
+          gh pr edit "${{ github.event.pull_request.number }}" --add-label curation
+          gh pr edit "${{ github.event.pull_request.number }}" --add-reviewer rodrigovirgilio || true

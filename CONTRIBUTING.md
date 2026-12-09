@@ -47,6 +47,22 @@ Rules enforced by CI:
 - Steps are `reveal`, `travel`, `pulse` or `hold`; duration is 0.1–30 s.
 - `name` ≤ 80 chars, `description` ≤ 200, `title` ≤ 160, `subtitle` ≤ 240.
 - No unknown/duplicated ids.
+- At most 40 notes (text ≤ 400 chars, width 180–560) and 20 groups
+  (label ≤ 80, padding 8–80, no node in two groups).
+- Optional step camera inside the 1600×900 stage: zoom 1–3, x 0–1600,
+  y 0–900.
+- Template file ≤ **128 KB**.
+
+### Images and audio
+
+The app downloads every template JSON to draw the gallery thumbnails, so
+submissions have a budget:
+
+- node images are inline `data:image/(png|jpeg|webp);base64,…` URLs, at most
+  **48 KB each**, **2 per template** and **80 KB in total**;
+- external URLs, SVGs, tokens and keys are rejected;
+- **audio is not allowed** — gallery templates are silent (a track can be
+  ~2 MB and is local to the author's draft).
 
 ## Add a theme
 
@@ -60,6 +76,7 @@ Rules enforced by CI:
    lists (`"Space Grotesk"`, not `"Space Grotesk", sans-serif`).
 5. Numeric limits: `strokeW` 0–10, `radius` 0–40, `glow` 0–40, weights
    100–900.
+6. The theme file is at most **16 KB**.
 
 A template can use a theme added in the same PR; the theme just needs to exist
 in `themes/`.
@@ -95,8 +112,10 @@ The mock is in-memory and implements only the REST calls used by the project.
 
 ## Review and publishing
 
-1. CI validates the PR.
-2. A maintainer reviews the content (quality, legibility, originality).
+1. CI validates the PR; the **Curation** workflow adds the `curation` label and
+   requests review.
+2. A maintainer reviews the content (quality, legibility, originality,
+   privacy, contrast) against the checklist in [CURATION.md](CURATION.md).
 3. The PR is merged to `main`.
 4. The **Publish to Supabase** workflow runs and upserts the files.
 5. The app shows the new card or theme. If Supabase is not configured, the app

@@ -13,7 +13,7 @@
  * Uso:
  *   node scripts/triage-issue.mjs [--comment-file comment.md] < body.md
  */
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { BUILTIN_THEMES, validateTemplate, validateTheme } from './lib.mjs';
@@ -64,13 +64,13 @@ function fencedJson(text) {
 }
 
 /** Temas embutidos + ids já presentes em `themes/`. */
-function availableThemes() {
+function availableThemes(root = process.cwd()) {
   const set = new Set(BUILTIN_THEMES);
   try {
-    for (const file of readdirSync(join(process.cwd(), 'themes'))) {
+    for (const file of readdirSync(join(root, 'themes'))) {
       if (!file.endsWith('.json')) continue;
       try {
-        const doc = JSON.parse(readFileSync(join(process.cwd(), 'themes', file), 'utf8'));
+        const doc = JSON.parse(readFileSync(join(root, 'themes', file), 'utf8'));
         if (doc && typeof doc.id === 'string') set.add(doc.id);
       } catch {
         /* arquivo inválido no repo: o CI pega */
@@ -90,7 +90,31 @@ function isDiagram(doc) {
   return doc && typeof doc === 'object' && Array.isArray(doc.nodes);
 }
 
-export function triage(body) {
+/** Slugs já usados por qualquer template do repositório. */
+function existingTemplateSlugs(root) {
+  const out = new Set();
+  try {
+    const dirs = readdirSync(join(root, 'templates'), { withFileTypes: true });
+    for (const dir of dirs) {
+      if (!dir.isDirectory()) continue;
+      for (const file of readdirSync(join(root, 'templates', dir.name))) {
+        if (file.endsWith('.json')) out.add(file.slice(0, -5));
+      }
+    }
+  } catch {
+    /* sem pasta templates/ (execução fora do repo) */
+  }
+  return out;
+}
+
+/**
+ * Normaliza o corpo da issue em `{ kind, id, file, doc, errors }`.
+ *
+ * `doc` é exatamente o objeto que o `adopt.mjs` grava, então o veredito da
+ * issue e o arquivo final usam a mesma validação. Submissões que colidem com
+ * um arquivo já publicado são recusadas na fila (o autor escolhe outro id).
+ */
+export function submission(body, root = process.cwd()) {
   const sec = sections(body);
   const themeField = sec.get('Theme JSON') ?? '';
   const diagramField = sec.get('Diagram JSON') ?? '';
@@ -100,21 +124,20 @@ export function triage(body) {
     const doc = fencedJson(themeField)[0];
     if (!doc) {
       return {
-        ok: false,
         kind: 'theme',
         id: '',
         file: '',
+        doc: null,
         errors: ['Could not parse a JSON object from the "Theme JSON" field.'],
       };
     }
     const id = safeId(doc.id);
-    return {
-      ok: isTheme(doc) && validateTheme(doc, `themes/${id}.json`).length === 0,
-      kind: 'theme',
-      id: typeof doc.id === 'string' ? doc.id : '',
-      file: `themes/${id}.json`,
-      errors: validateTheme(doc, `themes/${id}.json`),
-    };
+    const file = `themes/${id}.json`;
+    const errors = validateTheme(doc, file);
+    if (existsSync(join(root, file))) {
+      errors.push(`${file}: a theme with this id already exists; pick another id`);
+    }
+    return { kind: 'theme', id: typeof doc.id === 'string' ? doc.id : '', file, doc, errors };
   }
 
   // Formulário de template: slug/nome/descrição/tema em campos, diagrama em "Diagram JSON".
@@ -126,22 +149,22 @@ export function triage(body) {
     const theme = field(sec, 'Theme');
     if (!diagram || !isDiagram(diagram)) {
       return {
-        ok: false,
         kind: 'template',
         id: slug,
         file: '',
+        doc: null,
         errors: ['Could not parse a diagram object from the "Diagram JSON" field.'],
       };
     }
     const doc = { slug, name, description, theme, data: diagram };
     const file = `templates/${safeId(theme) || 'unknown'}/${safeId(slug) || 'template'}.json`;
-    return {
-      ok: validateTemplate(doc, file, availableThemes()).length === 0,
-      kind: 'template',
-      id: slug,
-      file,
-      errors: validateTemplate(doc, file, availableThemes()),
-    };
+    const errors = validateTemplate(doc, file, availableThemes(root));
+    if (existingTemplateSlugs(root).has(slug)) {
+      errors.push(`\`slug\` "${slug}" is already used by another template; pick a unique slug`);
+    } else if (existsSync(join(root, file))) {
+      errors.push(`${file}: a template with this slug already exists; pick another slug`);
+    }
+    return { kind: 'template', id: slug, file, doc, errors };
   }
 
   // Fallback: um bloco JSON solto no corpo (pode vir de um issue antigo/manual).
@@ -149,29 +172,39 @@ export function triage(body) {
   const doc = docs.find(isTheme) ?? docs.find(isDiagram);
   if (isTheme(doc)) {
     const id = safeId(doc.id);
-    return {
-      ok: validateTheme(doc, `themes/${id}.json`).length === 0,
-      kind: 'theme',
-      id: doc.id,
-      file: `themes/${id}.json`,
-      errors: validateTheme(doc, `themes/${id}.json`),
-    };
+    const file = `themes/${id}.json`;
+    const errors = validateTheme(doc, file);
+    if (existsSync(join(root, file))) {
+      errors.push(`${file}: a theme with this id already exists; pick another id`);
+    }
+    return { kind: 'theme', id: doc.id, file, doc, errors };
   }
   if (isDiagram(doc)) {
     return {
-      ok: false,
       kind: 'template',
       id: '',
       file: '',
+      doc: null,
       errors: ['Template submissions need the slug/name/description/theme fields from the form.'],
     };
   }
   return {
-    ok: false,
     kind: 'unknown',
     id: '',
     file: '',
+    doc: null,
     errors: ['No "Theme JSON" or "Diagram JSON" field found in the issue body.'],
+  };
+}
+
+export function triage(body, root = process.cwd()) {
+  const result = submission(body, root);
+  return {
+    ok: result.errors.length === 0,
+    kind: result.kind,
+    id: result.id,
+    file: result.file,
+    errors: result.errors,
   };
 }
 
@@ -214,6 +247,6 @@ function main() {
   process.stdout.write(`${JSON.stringify(verdict, null, 2)}\n`);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main();
 }

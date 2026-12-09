@@ -10,6 +10,10 @@ body:
         pull request under `templates/<theme>/<slug>.json`. Only reviewed merges reach
         the app gallery.
 
+        **Curation budget:** file ≤ 128 KB, up to 2 inline images of 48 KB each
+        (80 KB total), **no audio**, 40 notes and 20 groups. The full checklist is
+        in [CURATION.md](https://github.com/rodrigovirgilio/animated-motion-diagram-gallery/blob/main/CURATION.md).
+
   - type: input
     id: slug
     attributes:
@@ -80,5 +84,7 @@ body:
           required: true
         - label: The JSON has at least 2 nodes and 1 step, with no missing edge/step references.
           required: true
-        - label: I did not include tokens, keys, personal data or external assets.
+        - label: I did not include tokens, keys, personal data, audio or external assets.
+          required: true
+        - label: Images are inline data URLs within the budget (at most 2, 48 KB each).
           required: true
