@@ -16,9 +16,32 @@ export const NODE_KINDS = new Set([
 ]);
 
 const MAX = { nodes: 80, edges: 120, steps: 120 };
+
+/**
+ * Teto de curadoria. A galeria baixa TODOS os templates para desenhar as
+ * miniaturas, então um arquivo grande atrasa a abertura para todo mundo.
+ * Imagens por nó entram, mas com orçamento curto; áudio nunca entra.
+ */
+export const LIMITS = {
+  templateBytes: 128 * 1024,
+  themeBytes: 16 * 1024,
+  iconBytes: 48 * 1024,
+  icons: 2,
+  iconTotalBytes: 80 * 1024,
+  notes: 40,
+  noteText: 400,
+  noteW: [180, 560],
+  groups: 20,
+  groupLabel: 80,
+  groupPad: [8, 80],
+};
+
 const SLUG = /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/;
 const STEP_KINDS = new Set(['reveal', 'travel', 'pulse', 'hold']);
 const ARROWS = new Set(['end', 'both', 'none']);
+const ICON_DATA_URL = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
+
+const kb = (n) => `${Math.round(n / 1024)} KB`;
 
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -61,6 +84,11 @@ export function validateTheme(doc, file = 'theme.json') {
   if (!isObj(doc)) {
     add('must be a JSON object');
     return e;
+  }
+
+  const bytes = JSON.stringify(doc, null, 2).length;
+  if (bytes > LIMITS.themeBytes) {
+    add(`theme is ${kb(bytes)}; the gallery allows at most ${kb(LIMITS.themeBytes)}`);
   }
 
   if (typeof doc.id !== 'string' || !SLUG.test(doc.id)) {
@@ -175,10 +203,20 @@ export function validateTemplate(doc, file = 'template.json', availableThemes = 
     add(`\`theme\` "${doc.theme}" is neither built-in nor present in themes/`);
   }
 
+  const bytes = JSON.stringify(doc, null, 2).length;
+  if (bytes > LIMITS.templateBytes) {
+    add(`template is ${kb(bytes)}; the gallery allows at most ${kb(LIMITS.templateBytes)}`);
+  }
+
   const d = doc.data;
   if (!isObj(d)) {
     add('`data` must be the diagram object');
     return e;
+  }
+
+  // A galeria é silenciosa: a trilha pode ter ~2 MB e é local ao autor.
+  if (d.audio !== undefined) {
+    add('`data.audio` is not allowed: remove the track before saving a gallery template');
   }
 
   if (typeof d.title !== 'string' || d.title.length > 160) add('`data.title` must be a string (max 160)');
@@ -203,6 +241,8 @@ export function validateTemplate(doc, file = 'template.json', availableThemes = 
   if (e.length) return e;
 
   const nodeIds = new Set();
+  let iconCount = 0;
+  let iconBytes = 0;
   d.nodes.forEach((n, i) => {
     const at = `data.nodes[${i}]`;
     if (!isObj(n)) return add(`${at} must be an object`);
@@ -228,7 +268,24 @@ export function validateTemplate(doc, file = 'template.json', availableThemes = 
     if (n.tint !== undefined && !/^#[0-9a-f]{3,8}$/i.test(String(n.tint))) {
       add(`${at}.tint must be a hex color`);
     }
+    if (n.icon !== undefined) {
+      if (typeof n.icon !== 'string' || !ICON_DATA_URL.test(n.icon)) {
+        add(`${at}.icon must be a data:image/(png|jpeg|webp);base64 URL`);
+      } else if (n.icon.length > LIMITS.iconBytes) {
+        add(`${at}.icon is ${kb(n.icon.length)}; the gallery allows at most ${kb(LIMITS.iconBytes)}`);
+      } else {
+        iconCount += 1;
+        iconBytes += n.icon.length;
+      }
+    }
   });
+
+  if (iconCount > LIMITS.icons) {
+    add(`\`data\` uses ${iconCount} images; the gallery allows at most ${LIMITS.icons}`);
+  }
+  if (iconBytes > LIMITS.iconTotalBytes) {
+    add(`\`data\` images total ${kb(iconBytes)}; the gallery allows at most ${kb(LIMITS.iconTotalBytes)}`);
+  }
 
   const edgeIds = new Set();
   (d.edges ?? []).forEach((edge, i) => {
@@ -298,9 +355,103 @@ export function validateTemplate(doc, file = 'template.json', availableThemes = 
     if (step.kind === 'travel' && !edgeIds.has(step.edge)) {
       add(`${at}.edge must reference an existing edge`);
     }
+    if (step.camera !== undefined) {
+      if (!isObj(step.camera)) add(`${at}.camera must be an object`);
+      else {
+        for (const [key, min, max] of [
+          ['zoom', 1, 3],
+          ['x', 0, 1600],
+          ['y', 0, 900],
+        ]) {
+          if (!isNum(step.camera[key]) || step.camera[key] < min || step.camera[key] > max) {
+            add(`${at}.camera.${key} must be a number between ${min} and ${max}`);
+          }
+        }
+      }
+    }
   });
 
+  validateNotes(d.notes, add);
+  validateGroups(d.groups, add, nodeIds);
+
   return e;
+}
+
+function validateNotes(notes, add) {
+  if (notes === undefined) return;
+  if (!Array.isArray(notes)) return add('`data.notes` must be an array');
+  if (notes.length > LIMITS.notes) {
+    return add(`\`data.notes\` must have at most ${LIMITS.notes} items`);
+  }
+  const ids = new Set();
+  notes.forEach((note, i) => {
+    const at = `data.notes[${i}]`;
+    if (!isObj(note)) return add(`${at} must be an object`);
+    if (typeof note.id !== 'string' || !note.id.trim() || note.id.length > 40) {
+      add(`${at}.id is required (max 40 chars)`);
+    } else if (ids.has(note.id)) {
+      add(`${at}.id "${note.id}" is duplicated`);
+    } else {
+      ids.add(note.id);
+    }
+    if (typeof note.text !== 'string' || note.text.length > LIMITS.noteText) {
+      add(`${at}.text must be a string (max ${LIMITS.noteText} chars)`);
+    }
+    for (const [key, min, max] of [
+      ['x', -2000, 3600],
+      ['y', -2000, 2700],
+      ['w', ...LIMITS.noteW],
+    ]) {
+      if (!isNum(note[key]) || note[key] < min || note[key] > max) {
+        add(`${at}.${key} must be a number between ${min} and ${max}`);
+      }
+    }
+    if (note.tint !== undefined && !/^#[0-9a-f]{3,8}$/i.test(String(note.tint))) {
+      add(`${at}.tint must be a hex color`);
+    }
+  });
+}
+
+function validateGroups(groups, add, nodeIds) {
+  if (groups === undefined) return;
+  if (!Array.isArray(groups)) return add('`data.groups` must be an array');
+  if (groups.length > LIMITS.groups) {
+    return add(`\`data.groups\` must have at most ${LIMITS.groups} items`);
+  }
+  const ids = new Set();
+  const claimed = new Set();
+  groups.forEach((group, i) => {
+    const at = `data.groups[${i}]`;
+    if (!isObj(group)) return add(`${at} must be an object`);
+    if (typeof group.id !== 'string' || !group.id.trim() || group.id.length > 40) {
+      add(`${at}.id is required (max 40 chars)`);
+    } else if (ids.has(group.id)) {
+      add(`${at}.id "${group.id}" is duplicated`);
+    } else {
+      ids.add(group.id);
+    }
+    if (typeof group.label !== 'string' || group.label.length > LIMITS.groupLabel) {
+      add(`${at}.label must be a string (max ${LIMITS.groupLabel} chars)`);
+    }
+    if (!Array.isArray(group.nodes) || group.nodes.length < 1) {
+      add(`${at}.nodes must be a non-empty array`);
+    } else {
+      for (const id of group.nodes) {
+        if (!nodeIds.has(id)) add(`${at}.nodes references unknown node "${id}"`);
+        else if (claimed.has(id)) add(`${at}.nodes references node "${id}" already in another group`);
+        else claimed.add(id);
+      }
+    }
+    if (group.pad !== undefined) {
+      const [min, max] = LIMITS.groupPad;
+      if (!isNum(group.pad) || group.pad < min || group.pad > max) {
+        add(`${at}.pad must be between ${min} and ${max}`);
+      }
+    }
+    if (group.tint !== undefined && !/^#[0-9a-f]{3,8}$/i.test(String(group.tint))) {
+      add(`${at}.tint must be a hex color`);
+    }
+  });
 }
 
 /* ------------------------------------------------------------------ *

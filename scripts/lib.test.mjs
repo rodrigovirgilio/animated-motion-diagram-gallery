@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
-import { buildManifest, loadGallery, serializeManifest, validateTheme } from './lib.mjs';
+import { buildManifest, LIMITS, loadGallery, serializeManifest, validateTheme } from './lib.mjs';
 
 const dirs = [];
 
@@ -178,4 +178,129 @@ test('rejeita arquivo fora do layout esperado', () => {
     loadGallery(root).errors.join('\n'),
     /templates must live at templates\/<theme>\/<slug>\.json/,
   );
+});
+
+/* ------------------------------------------------------------------ *
+ * Curadoria: tamanho, imagens, áudio, notas, grupos e câmera
+ * ------------------------------------------------------------------ */
+
+function withData(overrides) {
+  return template({ data: { ...template().data, ...overrides } });
+}
+
+test('recusa áudio na submissão', () => {
+  const root = gallery({
+    'templates/lego/demo.json': withData({ audio: { data: 'data:audio/mpeg;base64,AAAA' } }),
+  });
+  assert.match(loadGallery(root).errors.join('\n'), /`data\.audio` is not allowed/);
+});
+
+test('aceita ícone de imagem dentro do orçamento', () => {
+  const icon = `data:image/png;base64,${'A'.repeat(1000)}`;
+  const doc = template({
+    data: {
+      ...template().data,
+      nodes: template().data.nodes.map((node, i) => (i === 0 ? { ...node, icon } : node)),
+    },
+  });
+  const root = gallery({ 'templates/lego/demo.json': doc });
+  assert.deepEqual(loadGallery(root).errors, []);
+});
+
+test('recusa ícone que não é data URL de imagem', () => {
+  const doc = template({
+    data: {
+      ...template().data,
+      nodes: template().data.nodes.map((node, i) =>
+        i === 0 ? { ...node, icon: 'https://example.com/logo.png' } : node,
+      ),
+    },
+  });
+  const root = gallery({ 'templates/lego/demo.json': doc });
+  assert.match(loadGallery(root).errors.join('\n'), /icon must be a data:image/);
+});
+
+test('recusa ícone acima do limite por imagem', () => {
+  const icon = `data:image/png;base64,${'A'.repeat(LIMITS.iconBytes)}`;
+  const doc = template({
+    data: {
+      ...template().data,
+      nodes: template().data.nodes.map((node, i) => (i === 0 ? { ...node, icon } : node)),
+    },
+  });
+  const root = gallery({ 'templates/lego/demo.json': doc });
+  assert.match(loadGallery(root).errors.join('\n'), /icon is \d+ KB; the gallery allows at most 48 KB/);
+});
+
+test('recusa mais de duas imagens ou orçamento total estourado', () => {
+  const icon = `data:image/png;base64,${'A'.repeat(40_000)}`;
+  const three = [0, 1, 2].map((i) => ({
+    id: `n${i}`,
+    kind: 'server',
+    label: `N${i}`,
+    x: 100 + i * 200,
+    y: 300,
+    w: 210,
+    h: 96,
+    icon,
+  }));
+  const root = gallery({
+    'templates/lego/demo.json': template({
+      data: { ...template().data, nodes: three, edges: [], steps: [{ id: 's1', kind: 'hold', dur: 1 }] },
+    }),
+  });
+  const errors = loadGallery(root).errors.join('\n');
+  assert.match(errors, /uses 3 images; the gallery allows at most 2/);
+  assert.match(errors, /images total 117 KB; the gallery allows at most 80 KB/);
+});
+
+test('recusa template e tema acima do tamanho máximo', () => {
+  const big = 'x'.repeat(LIMITS.templateBytes + 100);
+  const root = gallery({ 'templates/lego/demo.json': withData({ junk: big }) });
+  assert.match(loadGallery(root).errors.join('\n'), /the gallery allows at most 128 KB/);
+
+  const root2 = gallery({ 'themes/aurora.json': theme({ junk: 'x'.repeat(LIMITS.themeBytes) }) });
+  assert.match(loadGallery(root2).errors.join('\n'), /the gallery allows at most 16 KB/);
+});
+
+test('valida notas: ids, texto, largura e referências', () => {
+  const root = gallery({
+    'templates/lego/demo.json': withData({
+      notes: [
+        { id: 't1', text: 'ok', x: 10, y: 10, w: 300 },
+        { id: 't1', text: 'x'.repeat(401), x: 10, y: 10, w: 900 },
+      ],
+    }),
+  });
+  const errors = loadGallery(root).errors.join('\n');
+  assert.match(errors, /notes\[1\]\.id "t1" is duplicated/);
+  assert.match(errors, /notes\[1\]\.text must be a string \(max 400 chars\)/);
+  assert.match(errors, /notes\[1\]\.w must be a number between 180 and 560/);
+});
+
+test('valida grupos: referências, duplicidade e padding', () => {
+  const root = gallery({
+    'templates/lego/demo.json': withData({
+      groups: [
+        { id: 'g1', label: 'A', nodes: ['a', 'b'], pad: 28 },
+        { id: 'g2', label: 'B', nodes: ['b', 'fantasma'], pad: 200 },
+      ],
+    }),
+  });
+  const errors = loadGallery(root).errors.join('\n');
+  assert.match(errors, /groups\[1\]\.nodes references node "b" already in another group/);
+  assert.match(errors, /groups\[1\]\.nodes references unknown node "fantasma"/);
+  assert.match(errors, /groups\[1\]\.pad must be between 8 and 80/);
+});
+
+test('valida a câmera do passo', () => {
+  const root = gallery({
+    'templates/lego/demo.json': withData({
+      steps: [{ id: 's1', kind: 'hold', dur: 1, camera: { zoom: 9, x: -1, y: 2000 } }],
+    }),
+  });
+  const errors = loadGallery(root).errors.join('\n');
+  assert.match(errors, /camera\.zoom must be a number between 1 and 3/);
+  assert.match(errors, /camera\.x must be a number between 0 and 1600/);
+  assert.match(errors, /camera\.y must be a number between 0 and 900/);
 });

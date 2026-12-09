@@ -10,6 +10,9 @@ body:
         Export theme JSON). A maintainer will turn the accepted suggestion into
         `themes/<id>.json`. Only reviewed merges reach the app gallery.
 
+        Keep the file under **16 KB** and use a single font family per field —
+        see [CURATION.md](https://github.com/rodrigovirgilio/animated-motion-diagram-gallery/blob/main/CURATION.md).
+
   - type: input
     id: id
     attributes:

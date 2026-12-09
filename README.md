@@ -76,7 +76,8 @@ are reserved. A new theme gets a new id.
    or [new theme](https://github.com/rodrigovirgilio/animated-motion-diagram-gallery/issues/new?template=theme.yml).
    A **Triage** workflow validates the pasted JSON automatically: it labels the
    issue `ready` (valid) or `needs-changes` (with the exact errors), and posts a
-   verdict comment.
+   verdict comment. A maintainer adopts valid issues with
+   `scripts/adopt.mjs`; nothing is published straight from an issue.
 2. **With code:**
    ```bash
    git clone https://github.com/rodrigovirgilio/animated-motion-diagram-gallery.git
@@ -85,10 +86,19 @@ are reserved. A new theme gets a new id.
    npm run check          # validation + manifest + unit tests
    git add -A && git commit -m "feat: add <name>"
    ```
-3. Open a pull request. CI runs `npm run check`. A maintainer reviews and
-   merges.
+3. Open a pull request. CI runs `npm run check`; the **Curation** workflow adds
+   the `curation` label and requests review. A maintainer reviews and merges.
 
-The full rules are in [CONTRIBUTING.md](CONTRIBUTING.md).
+The full rules are in [CONTRIBUTING.md](CONTRIBUTING.md); the review queue and
+checklist are in [CURATION.md](CURATION.md).
+
+### Curation limits
+
+The app fetches every template JSON to draw the gallery thumbnails, so
+submissions have a budget: **template ≤ 128 KB**, **theme ≤ 16 KB**, **up to 2
+inline images of 48 KB each (80 KB total)**, **no audio**, 40 notes and 20
+groups. Images must be `data:` URLs; external assets are rejected. See
+[CURATION.md](CURATION.md#curation-budget).
 
 ## What happens on merge
 
@@ -98,6 +108,8 @@ pull request ──CI validates──▶ main ──Publish workflow──▶ Su
 ```
 
 - `.github/workflows/ci.yml` validates every PR.
+- `.github/workflows/curation.yml` puts content PRs in the review queue
+  (`curation` label + review request).
 - `.github/workflows/publish.yml` runs on pushes to `main`, waits for
   validation, and upserts the approved files into Supabase.
 - Files deleted from the repo are pruned from Supabase (`source = 'github'`).
@@ -117,9 +129,9 @@ workflow updates rows instead of duplicating them.
   never shipped to the browser.
 - The app uses the public `anon` key and row-level security allows `select`
   only where `published = true`. There is no insert/update/delete policy.
-- Every JSON file is validated in CI (size limits, known node kinds, existing
-  references, reserved theme ids, single font family). The app validates again
-  at runtime with `parseDiagram()` / `parseTheme()`.
+- Every JSON file is validated in CI (size and image budgets, no audio, known
+  node kinds, existing references, reserved theme ids, single font family). The
+  app validates again at runtime with `parseDiagram()` / `parseTheme()`.
 - The content is rendered on a Canvas 2D context; no HTML is injected.
 
 ## Local testing
